@@ -1,0 +1,182 @@
+// Lichterkette, die auf Nachrichten über ntfy.sh reagiert – mit Updates von GitHub
+// Board: "ESP32 Dev Module", Partition Scheme: "Minimal SPIFFS (1.9MB APP with OTA)"
+// Bibliothek: FastLED
+
+#include <WiFi.h>
+#include <WiFiMulti.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <HTTPUpdate.h>
+#include <Preferences.h>
+#include <FastLED.h>
+
+// ---------- Einstellungen ----------
+#define VERSION "2"
+
+
+const char* FIRMWARE_URL = "https://github.com/stefan-epic/lichterkette/releases/latest/download/firmware.bin";
+
+#define LED_PIN       16
+#define NUM_LEDS      100
+#define COLOR_ORDER   RGB
+#define BRIGHTNESS    120     // 0-255
+#define MAX_MILLIAMPS 1500    // zum Testen an PC-USB: 400
+
+CRGB leds[NUM_LEDS];
+WiFiMulti wifiMulti;
+WiFiClientSecure client;
+String topic;                
+unsigned long lastData = 0; 
+
+
+void idle() { 
+  fill_solid(leds, NUM_LEDS, CRGB(255, 120, 40));
+  nscale8(leds, NUM_LEDS, 60);
+  FastLED.show();
+}
+
+void pulse(CRGB c, int times) { 
+  for (int t = 0; t < times; t++) {
+    for (int b = 0; b <= 255; b += 5) { fill_solid(leds, NUM_LEDS, c); nscale8(leds, NUM_LEDS, b); FastLED.show(); delay(6); }
+    for (int b = 255; b >= 0; b -= 5) { fill_solid(leds, NUM_LEDS, c); nscale8(leds, NUM_LEDS, b); FastLED.show(); delay(6); }
+  }
+}
+
+void wave(CRGB c) {
+  for (int i = 0; i < NUM_LEDS + 20; i++) {
+    fadeToBlackBy(leds, NUM_LEDS, 40);
+    if (i < NUM_LEDS) leds[i] = c;
+    FastLED.show();
+    delay(15);
+  }
+}
+
+void sparkle(int ms) {
+  unsigned long end = millis() + ms;
+  while (millis() < end) {
+    fadeToBlackBy(leds, NUM_LEDS, 30);
+    leds[random(NUM_LEDS)] = CHSV(random8(), 200, 255);
+    FastLED.show();
+    delay(20);
+  }
+}
+
+
+void report(String text) {
+  Serial.println(text);
+  WiFiClientSecure c;
+  c.setInsecure();
+  HTTPClient http;
+  if (http.begin(c, "https://ntfy.sh/" + topic + "-status")) {
+    http.POST(text);
+    http.end();
+  }
+}
+
+// ---------- Update von GitHub ----------
+void doUpdate() {
+  client.stop();
+  report("Update startet (aktuell Version " VERSION ")");
+  fill_solid(leds, NUM_LEDS, CRGB::Blue);
+  nscale8(leds, NUM_LEDS, 40);
+  FastLED.show();
+
+  WiFiClientSecure c;
+  c.setInsecure();
+  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  t_httpUpdate_return r = httpUpdate.update(c, FIRMWARE_URL);
+
+  if (r == HTTP_UPDATE_FAILED) report("Update fehlgeschlagen: " + httpUpdate.getLastErrorString());
+  pulse(CRGB::Orange, 2);
+}
+
+// ---------- Befehle ----------
+void handle(String msg) {
+  msg.trim();
+  msg.toLowerCase();
+  Serial.println("Nachricht: " + msg);
+  if      (msg == "update")   { doUpdate(); return; }
+  else if (msg == "stefan")   pulse(CRGB(255, 20, 80), 3);   
+  else if (msg == "herz")     pulse(CRGB::Red, 5);          
+  else if (msg == "whatsapp") wave(CRGB::Green);             
+  else if (msg == "party")    sparkle(5000);
+  else                        wave(CRGB::White);  
+  idle();
+}
+
+// ---------- Netzwerk ----------
+void loadSecrets() {
+  Preferences prefs;
+  prefs.begin("lichterkette", true);
+  String s1 = prefs.getString("wifi1_ssid", ""), p1 = prefs.getString("wifi1_pass", "");
+  String s2 = prefs.getString("wifi2_ssid", ""), p2 = prefs.getString("wifi2_pass", "");
+  topic = prefs.getString("topic", "");
+  prefs.end();
+
+  if (topic == "" || s1 == "") {
+    Serial.println("Keine Zugangsdaten gespeichert! Erst setup_secrets.ino hochladen.");
+    while (true) { pulse(CRGB::Red, 1); delay(1000); }
+  }
+  wifiMulti.addAP(s1.c_str(), p1.c_str());
+  if (s2 != "") wifiMulti.addAP(s2.c_str(), p2.c_str());
+}
+
+void connectWiFi() {
+  Serial.print("Verbinde WLAN");
+  while (wifiMulti.run() != WL_CONNECTED) { Serial.print("."); delay(500); }
+  Serial.println(" ok: " + WiFi.SSID());
+}
+
+bool connectNtfy() {
+  Serial.println("Verbinde ntfy.sh ...");
+  client.setInsecure();
+  if (!client.connect("ntfy.sh", 443)) {
+    char err[120];
+    client.lastError(err, sizeof(err));
+    Serial.println(String("ntfy: Verbindung fehlgeschlagen: ") + err);
+    return false;
+  }
+
+  client.print("GET /" + topic + "/raw HTTP/1.0\r\nHost: ntfy.sh\r\n\r\n");
+
+  unsigned long t = millis();
+  while (!client.available() && millis() - t < 5000) delay(10);
+  String status = client.readStringUntil('\n');
+  if (status.indexOf("200") < 0) { Serial.println("ntfy: " + status); client.stop(); return false; }
+  while (client.connected()) {       // restliche Header überspringen
+    if (client.readStringUntil('\n') == "\r") break;
+  }
+  lastData = millis();
+  Serial.println("ntfy ok, warte auf Nachrichten");
+  return true;
+}
+
+void setup() {
+  Serial.begin(115200);
+  FastLED.addLeds<WS2812B, LED_PIN, COLOR_ORDER>(leds, NUM_LEDS);
+  FastLED.setMaxPowerInVoltsAndMilliamps(5, MAX_MILLIAMPS);
+  FastLED.setBrightness(BRIGHTNESS);
+  idle();
+  loadSecrets();
+  connectWiFi();
+  wave(CRGB::Blue);
+  idle();
+  report(String("online, Version " VERSION ", WLAN ") + WiFi.SSID());
+}
+
+void loop() {
+  if (WiFi.status() != WL_CONNECTED) { client.stop(); connectWiFi(); }
+
+
+  if (client.connected() && millis() - lastData > 120000) { Serial.println("ntfy: Timeout"); client.stop(); }
+
+  if (!client.connected() && !connectNtfy()) { delay(5000); return; }
+
+  while (client.available()) {
+    String line = client.readStringUntil('\n');
+    lastData = millis();
+    line.trim();
+    if (line.length() > 0) handle(line); 
+  }
+  delay(20);
+}
