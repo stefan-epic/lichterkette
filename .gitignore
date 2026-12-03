@@ -1,3 +1,4 @@
 setup_secrets/
 build/
 *.bin
+!firmware.bin

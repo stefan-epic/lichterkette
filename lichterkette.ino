@@ -1,4 +1,4 @@
-// Lichterkette, die auf Nachrichten über ntfy.sh reagiert – mit Updates von GitHub
+// Lichterkette, die auf Nachrichten über ntfy.sh reagiert – mit Updates über GitHub (firmware.bin im Repo)
 // Board: "ESP32 Dev Module", Partition Scheme: "Minimal SPIFFS (1.9MB APP with OTA)"
 // Bibliothek: FastLED
 
@@ -11,10 +11,10 @@
 #include <FastLED.h>
 
 // ---------- Einstellungen ----------
-#define VERSION "2"
+#define VERSION "3"
 
-
-const char* FIRMWARE_URL = "https://github.com/stefan-epic/lichterkette/releases/latest/download/firmware.bin";
+// firmware.bin im main-Branch des Repos (GitHub cached diese URL bis zu 5 Minuten)
+const char* FIRMWARE_URL = "https://raw.githubusercontent.com/stefan-epic/lichterkette/main/firmware.bin";
 
 #define LED_PIN       16
 #define NUM_LEDS      100
