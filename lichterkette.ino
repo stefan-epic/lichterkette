@@ -11,7 +11,7 @@
 #include <FastLED.h>
 
 // ---------- Einstellungen ----------
-#define VERSION "3"
+#define VERSION "4"
 
 // firmware.bin im main-Branch des Repos (GitHub cached diese URL bis zu 5 Minuten)
 const char* FIRMWARE_URL = "https://raw.githubusercontent.com/stefan-epic/lichterkette/main/firmware.bin";
