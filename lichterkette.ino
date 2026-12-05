@@ -6,12 +6,12 @@
 #include <WiFiMulti.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
-#include <HTTPUpdate.h>
+#include <Update.h>
 #include <Preferences.h>
 #include <FastLED.h>
 
 // ---------- Einstellungen ----------
-#define VERSION "4"
+#define VERSION "6"
 
 // firmware.bin im main-Branch des Repos (GitHub cached diese URL bis zu 5 Minuten)
 const char* FIRMWARE_URL = "https://raw.githubusercontent.com/stefan-epic/lichterkette/main/firmware.bin";
@@ -74,20 +74,51 @@ void report(String text) {
 }
 
 // ---------- Update von GitHub ----------
+void updateFailed(String why) {
+  Update.abort();
+  report("Update fehlgeschlagen: " + why);
+  pulse(CRGB::Orange, 2);
+}
+
 void doUpdate() {
   client.stop();
   report("Update startet (aktuell Version " VERSION ")");
-  fill_solid(leds, NUM_LEDS, CRGB::Blue);
+  fill_solid(leds, NUM_LEDS, CRGB::Blue);   // während des Updates: schwach blau
   nscale8(leds, NUM_LEDS, 40);
   FastLED.show();
 
   WiFiClientSecure c;
   c.setInsecure();
-  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  t_httpUpdate_return r = httpUpdate.update(c, FIRMWARE_URL);
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setTimeout(15000);
+  if (!http.begin(c, FIRMWARE_URL)) { updateFailed("URL"); return; }
+  int code = http.GET();
+  int len = http.getSize();
+  if (code != 200 || len <= 0) { http.end(); updateFailed("HTTP " + String(code) + ", Groesse " + String(len)); return; }
+  if (!Update.begin(len)) { http.end(); updateFailed(Update.errorString()); return; }
 
-  if (r == HTTP_UPDATE_FAILED) report("Update fehlgeschlagen: " + httpUpdate.getLastErrorString());
-  pulse(CRGB::Orange, 2);
+  WiFiClient* s = http.getStreamPtr();
+  uint8_t buf[1024];
+  int done = 0;
+  unsigned long last = millis();
+  while (done < len && millis() - last < 15000) {   // 15 s ohne Daten = Abbruch
+    int n = s->available();
+    if (n <= 0) { delay(1); continue; }
+    n = s->read(buf, min(n, (int)sizeof(buf)));
+    if (n <= 0) continue;
+    if (Update.write(buf, n) != (size_t)n) break;
+    done += n;
+    last = millis();
+    if (done % 102400 < n) Serial.printf("Update: %d / %d Bytes\n", done, len);
+  }
+  http.end();
+
+  if (done != len) { updateFailed(String(done) + "/" + String(len) + " Bytes, " + Update.errorString()); return; }
+  if (!Update.end()) { updateFailed(Update.errorString()); return; }
+  report("Update ok (" + String(len) + " Bytes), starte neu");
+  delay(500);
+  ESP.restart();
 }
 
 // ---------- Befehle ----------
