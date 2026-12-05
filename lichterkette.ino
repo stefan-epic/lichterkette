@@ -11,7 +11,7 @@
 #include <FastLED.h>
 
 // ---------- Einstellungen ----------
-#define VERSION "6"
+#define VERSION "8"
 
 // firmware.bin im main-Branch des Repos (GitHub cached diese URL bis zu 5 Minuten)
 const char* FIRMWARE_URL = "https://raw.githubusercontent.com/stefan-epic/lichterkette/main/firmware.bin";
@@ -80,43 +80,76 @@ void updateFailed(String why) {
   pulse(CRGB::Orange, 2);
 }
 
+// Lädt die Firmware ab Byte 'from' (bei Abbruch wird dort weitergemacht).
+// Gibt die neue Anzahl geschriebener Bytes zurück, -1 bei einem Fehler, bei dem Weitermachen nichts bringt.
+int downloadPart(int from, int &total) {
+  WiFiClientSecure c;
+  c.setInsecure();
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setTimeout(15000);
+  if (!http.begin(c, FIRMWARE_URL)) return from;
+  if (from > 0) http.addHeader("Range", "bytes=" + String(from) + "-");
+  int code = http.GET();
+  if (!((code == 200 && from == 0) || (code == 206 && from > 0))) {
+    Serial.printf("Update: HTTP %d\n", code);
+    http.end();
+    return from;
+  }
+  if (from == 0) {
+    total = http.getSize();
+    if (total <= 0 || !Update.begin(total)) { http.end(); return -1; }
+  }
+
+  WiFiClient* s = http.getStreamPtr();
+  uint8_t buf[1024];
+  int done = from;
+  unsigned long last = millis();
+  while (done < total && millis() - last < 5000) {   // 5 s ohne Daten = neu verbinden
+    int n = s->available();
+    if (n <= 0) {
+      if (!s->connected()) break;
+      delay(1);
+      continue;
+    }
+    n = s->read(buf, min(n, (int)sizeof(buf)));
+    if (n <= 0) continue;
+    if (Update.write(buf, n) != (size_t)n) { http.end(); return -1; }
+    done += n;
+    last = millis();
+    if (done / 102400 != (done - n) / 102400) Serial.printf("Update: %d / %d Bytes\n", done, total);
+  }
+  if (done < total) {
+    char err[100];
+    c.lastError(err, sizeof(err));
+    Serial.printf("Update: Unterbrechung bei %d Bytes (verbunden: %d, TLS: %s, Heap: %u)\n",
+                  done, (int)s->connected(), err, ESP.getFreeHeap());
+  }
+  http.end();
+  return done;
+}
+
 void doUpdate() {
   client.stop();
   report("Update startet (aktuell Version " VERSION ")");
   fill_solid(leds, NUM_LEDS, CRGB::Blue);   // während des Updates: schwach blau
   nscale8(leds, NUM_LEDS, 40);
   FastLED.show();
+  WiFi.setSleep(false);                     // WLAN-Stromsparmodus aus, macht Downloads stabiler
 
-  WiFiClientSecure c;
-  c.setInsecure();
-  HTTPClient http;
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setTimeout(15000);
-  if (!http.begin(c, FIRMWARE_URL)) { updateFailed("URL"); return; }
-  int code = http.GET();
-  int len = http.getSize();
-  if (code != 200 || len <= 0) { http.end(); updateFailed("HTTP " + String(code) + ", Groesse " + String(len)); return; }
-  if (!Update.begin(len)) { http.end(); updateFailed(Update.errorString()); return; }
-
-  WiFiClient* s = http.getStreamPtr();
-  uint8_t buf[1024];
-  int done = 0;
-  unsigned long last = millis();
-  while (done < len && millis() - last < 15000) {   // 15 s ohne Daten = Abbruch
-    int n = s->available();
-    if (n <= 0) { delay(1); continue; }
-    n = s->read(buf, min(n, (int)sizeof(buf)));
-    if (n <= 0) continue;
-    if (Update.write(buf, n) != (size_t)n) break;
-    done += n;
-    last = millis();
-    if (done % 102400 < n) Serial.printf("Update: %d / %d Bytes\n", done, len);
+  int total = 0, done = 0, tries = 0;
+  while (tries < 40 && (total == 0 || done < total)) {
+    tries++;
+    int r = downloadPart(done, total);
+    if (r < 0) { WiFi.setSleep(true); updateFailed(Update.errorString()); return; }
+    done = r;
+    if (total == 0 || done < total) delay(1000);
   }
-  http.end();
+  WiFi.setSleep(true);
 
-  if (done != len) { updateFailed(String(done) + "/" + String(len) + " Bytes, " + Update.errorString()); return; }
+  if (total == 0 || done < total) { updateFailed(String(done) + "/" + String(total) + " Bytes nach " + String(tries) + " Versuchen"); return; }
   if (!Update.end()) { updateFailed(Update.errorString()); return; }
-  report("Update ok (" + String(len) + " Bytes), starte neu");
+  report("Update ok (" + String(total) + " Bytes, " + String(tries) + " Verbindung(en)), starte neu");
   delay(500);
   ESP.restart();
 }
